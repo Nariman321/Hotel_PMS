@@ -1,0 +1,5 @@
+# Build output
+dist/
+
+# TS incremental info
+*.tsbuildinfo

@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+# Husky 9 pre-commit hook for Hotel PMS monorepo.
+#
+# We invoke local binaries directly (lint-staged, turbo) instead of `pnpm exec ...`
+# because pnpm may not be on PATH inside git's MSYS shell on Windows. Husky
+# already prepends `node_modules/.bin` to PATH, so both binaries resolve.
+#
+# - lint-staged: prettier/eslint только на staged файлах (см. lint-staged.config.cjs)
+# - turbo run typecheck: TypeScript проверка по всему монорепо, потому что любой
+#   изменённый файл может затронуть типы за пределами своего пакета.
+
+lint-staged
+turbo run typecheck

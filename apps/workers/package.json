@@ -1,0 +1,37 @@
+{
+  "name": "@hotel-pms/workers",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Background workers (pg-boss) for Hotel PMS.",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsup --config tsup.config.ts",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "echo \"(@hotel-pms/workers lint: stub)\" && exit 0",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@hotel-pms/db": "workspace:^",
+    "@hotel-pms/shared": "workspace:*",
+    "@react-email/components": "^1.0.12",
+    "@react-email/render": "^2.0.8",
+    "nodemailer": "^8.0.10",
+    "pg-boss": "^12.18.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "resend": "^6.12.4"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/nodemailer": "^8.0.0",
+    "@types/react": "^18.3.11",
+    "@types/react-dom": "^18.3.1",
+    "tsup": "^8.3.0",
+    "tsx": "^4.19.1",
+    "typescript": "^5.4.5",
+    "vitest": "^2.1.4"
+  }
+}

@@ -1,0 +1,35 @@
+# Hotel PMS — .dockerignore (tasks 20.1, 20.2).
+# Не тащим в build-контекст артефакты, секреты и зависимости — они
+# ставятся/собираются внутри образа.
+
+# Зависимости и сборки
+**/node_modules
+**/.next
+**/dist
+**/build
+**/.turbo
+.turbo
+
+# Секреты и локальные env (Req: секреты только через runtime env)
+**/.env
+**/.env.*
+!**/.env.example
+
+# VCS и IDE
+.git
+.github
+.vscode
+.husky
+
+# Тесты/покрытие/логи
+**/coverage
+**/*.log
+npm-debug.log*
+
+# ОС-мусор
+.DS_Store
+Thumbs.db
+
+# Docker-сам
+**/Dockerfile
+.dockerignore

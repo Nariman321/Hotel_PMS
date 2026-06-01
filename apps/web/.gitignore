@@ -1,0 +1,9 @@
+# Next.js build artifacts
+.next/
+next-env.d.ts
+out/
+
+# Local env files
+.env
+.env.local
+.env.*.local

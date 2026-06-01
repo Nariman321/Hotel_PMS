@@ -1,0 +1,41 @@
+{
+  "common": {
+    "appName": "Hotel PMS",
+    "save": "Save",
+    "cancel": "Cancel",
+    "delete": "Delete",
+    "edit": "Edit",
+    "create": "Create",
+    "continue": "Continue",
+    "back": "Back",
+    "next": "Next",
+    "loading": "Loading…",
+    "retry": "Retry",
+    "noData": "No data",
+    "all": "All"
+  },
+  "nav": {
+    "grid": "Grid",
+    "rooms": "Rooms",
+    "rates": "Rates",
+    "guests": "Guests",
+    "housekeeping": "Housekeeping",
+    "reports": "Reports",
+    "settings": "Settings"
+  },
+  "theme": {
+    "light": "Light",
+    "dark": "Dark",
+    "system": "System"
+  },
+  "locale": {
+    "label": "Language",
+    "ru": "Русский",
+    "kk": "Қазақша",
+    "en": "English"
+  },
+  "errors": {
+    "generic": "Something went wrong. Please try again later.",
+    "forbidden": "You don't have permission for this action."
+  }
+}

@@ -1,0 +1,685 @@
+// Hotel PMS — Prisma schema (Phase 1, task 1.1).
+//
+// Полное описание моделей мультиарендной SaaS Property Management System
+// для рынка Республики Казахстан. Источник истины:
+//   - design.md §5 «Data Models / Database Schema» (полная схема).
+//   - requirements.md (Req 1, 5, 6, 7, 8, 9, 11, 13, 17, 19, 21, 23).
+//
+// На этом этапе schema содержит только Prisma-уровневые конструкции:
+//   * generator + datasource;
+//   * enums для статусов и доменных значений;
+//   * модели и их атрибуты;
+//   * @@index / @@unique на уровне Prisma.
+//
+// СОЗНАТЕЛЬНО НЕ ДЕЛАЕМ В ЭТОЙ ЗАДАЧЕ:
+//   * `EXCLUDE USING gist` для Reservation overlap — задача 1.3.
+//   * partial unique indexes (Room.number, RoomType.code, Invitation pending) — 1.4.
+//   * trigger `audit_log_immutable` (append-only AuditLog) — 1.5.
+//   * trigger `folio_assert_writable` (CLOSED/CLOSED_FINAL Folio writes) — 1.6.
+//   * RLS политики `tenant_id = current_setting('app.current_tenant_id')::uuid` — 1.7.
+//   * Партицирование AuditLog по месяцам — 1.8.
+//   * Дополнительные индексы для перформанса Booking_Grid и отчётов — 1.9.
+// Эти DDL добавляются отдельными миграциями поверх Prisma-структуры.
+//
+// Денежные поля: Decimal(15, 2) (Req 8, banker's rounding на уровне приложения).
+// `tenantId`: UUID; UTC через DateTime.
+// Soft-delete (`deletedAt DateTime?`) ТОЛЬКО на Room и RoomType (Req 23).
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  directUrl  = env("DIRECT_URL")
+  extensions = [btree_gist]
+}
+
+// =========================================================================
+// Глобальные таблицы (RLS не включается; доступ только SUPER_ADMIN / system)
+// =========================================================================
+
+/// Тенант (отель). Уникальный slug в URL `/{hotelSlug}/...`.
+/// Req 1.5, 11.1, 11.4, 18.1, 18.2.
+model Tenant {
+  id                   String  @id @default(uuid()) @db.Uuid
+  slug                 String  @unique
+  name                 String  @db.VarChar(120)
+  contactEmail         String  @db.VarChar(254)
+  contactPhone         String? @db.VarChar(20)
+  timezone             String  @default("Asia/Almaty")
+  defaultLocale        Locale  @default(ru)
+  currency             String  @default("KZT") @db.VarChar(3)
+  bookingEngineEnabled Boolean @default(false)
+
+  // Onboarding_Wizard setup progress (Req 18.3, 18.4).
+  setupHotelProfile Boolean @default(false)
+  setupRoomTypes    Boolean @default(false)
+  setupRooms        Boolean @default(false)
+  setupBaseRatePlan Boolean @default(false)
+  setupStaffUsers   Boolean @default(false)
+
+  subscriptionPlanId String?           @db.Uuid
+  subscriptionPlan   SubscriptionPlan? @relation(fields: [subscriptionPlanId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users        User[]
+  roomTypes    RoomType[]
+  rooms        Room[]
+  ratePlans    RatePlan[]
+  guests       Guest[]
+  reservations Reservation[]
+  folios       Folio[]
+  invitations  Invitation[]
+
+  @@index([slug])
+  @@index([subscriptionPlanId])
+}
+
+/// Тарифный план подписки SaaS (Req 11.4–11.6).
+model SubscriptionPlan {
+  id              String   @id @default(uuid()) @db.Uuid
+  name            String   @db.VarChar(60)
+  userLimit       Int
+  roomLimit       Int
+  monthlyPriceKzt Int // целое число тенге (Req 11.4)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  tenants Tenant[]
+}
+
+/// Пользователь системы. tenantId IS NULL для SUPER_ADMIN.
+/// Req 2.1–2.8, 19.14.
+model User {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String?  @db.Uuid // NULL для SUPER_ADMIN
+  tenant          Tenant?  @relation(fields: [tenantId], references: [id])
+  email           String   @db.VarChar(254)
+  passwordHash    String   @db.VarChar(72) // bcrypt cost ≥10 (Req 2.2)
+  role            Role
+  fullName        String   @db.VarChar(200)
+  preferredLocale Locale   @default(ru)
+  preferredTheme  Theme    @default(system)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([email, tenantId]) // email уникален в пределах тенанта (Req 19.14)
+  @@index([tenantId])
+}
+
+enum Role {
+  SUPER_ADMIN
+  HOTEL_OWNER
+  RECEPTIONIST
+  HOUSEKEEPER
+}
+
+enum Locale {
+  ru
+  kk
+  en
+}
+
+enum Theme {
+  light
+  dark
+  system
+}
+
+// =========================================================================
+// Tenant-scoped: Rooms / RoomTypes (Req 3, 23)
+// =========================================================================
+
+/// Категория номеров. Soft-delete через deletedAt (Req 23).
+/// Уникальность кода в пределах тенанта среди активных — задача 1.4 (partial unique index).
+model RoomType {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @db.Uuid
+  tenant       Tenant    @relation(fields: [tenantId], references: [id])
+  code         String    @db.VarChar(32) // [A-Z0-9_]{1,32} — Req 3.2
+  baseCapacity Int // 1..10 — Req 3.2
+  bedType      BedType
+  deletedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  translations RoomTypeTranslation[]
+  rooms        Room[]
+  ratePlans    RatePlan[]
+
+  @@index([tenantId])
+  @@index([tenantId, deletedAt])
+}
+
+/// Перевод названия и описания Room_Type на каждом из поддерживаемых языков
+/// (Req 3.2, 3.4 — fallback на ru).
+model RoomTypeTranslation {
+  id          String   @id @default(uuid()) @db.Uuid
+  roomTypeId  String   @db.Uuid
+  roomType    RoomType @relation(fields: [roomTypeId], references: [id], onDelete: Cascade)
+  locale      Locale
+  name        String   @db.VarChar(100)
+  description String?  @db.VarChar(500)
+
+  @@unique([roomTypeId, locale])
+  @@index([roomTypeId])
+}
+
+enum BedType {
+  SINGLE
+  DOUBLE
+  TWIN
+  KING
+  QUEEN
+  BUNK
+  SOFA
+}
+
+/// Физический номер. Soft-delete через deletedAt (Req 23).
+/// Уникальность номера в пределах тенанта среди активных — задача 1.4.
+model Room {
+  id                 String             @id @default(uuid()) @db.Uuid
+  tenantId           String             @db.Uuid
+  tenant             Tenant             @relation(fields: [tenantId], references: [id])
+  number             String             @db.VarChar(10)
+  roomTypeId         String             @db.Uuid
+  roomType           RoomType           @relation(fields: [roomTypeId], references: [id])
+  floor              Int // -5..200 — Req 3.6
+  housekeepingStatus HousekeepingStatus @default(CLEAN) // Req 3.8
+  deletedAt          DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  reservations        Reservation[]
+  housekeepingHistory HousekeepingStatusHistory[]
+
+  @@index([tenantId])
+  @@index([tenantId, deletedAt])
+  @@index([tenantId, roomTypeId])
+}
+
+enum HousekeepingStatus {
+  CLEAN
+  DIRTY
+  INSPECTED
+  OUT_OF_ORDER
+}
+
+/// История смены Housekeeping_Status (Req 10, 13.1).
+model HousekeepingStatusHistory {
+  id         String             @id @default(uuid()) @db.Uuid
+  tenantId   String             @db.Uuid
+  roomId     String             @db.Uuid
+  room       Room               @relation(fields: [roomId], references: [id])
+  fromStatus HousekeepingStatus
+  toStatus   HousekeepingStatus
+  changedBy  String             @db.Uuid // user id или системный actor
+  changedAt  DateTime           @default(now())
+
+  @@index([tenantId, roomId, changedAt])
+  @@index([tenantId, changedAt])
+}
+
+// =========================================================================
+// Rate plans (Req 8)
+// =========================================================================
+
+/// Тарифный план для Room_Type на диапазон дат с фиксированной ценой за ночь.
+/// Цена в KZT, Decimal(15, 2) (Req 8.1, 8.2).
+/// Soft-delete через deletedAt (Req 23) — Pricing_Service игнорирует
+/// удалённые планы при выборе applicable Rate_Plan на Stay_Date.
+model RatePlan {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @db.Uuid
+  tenant        Tenant    @relation(fields: [tenantId], references: [id])
+  roomTypeId    String    @db.Uuid
+  roomType      RoomType  @relation(fields: [roomTypeId], references: [id])
+  name          String    @db.VarChar(120)
+  validFrom     DateTime  @db.Date
+  validTo       DateTime  @db.Date // включительно (Req 8.3)
+  pricePerNight Decimal   @db.Decimal(15, 2)
+  deletedAt     DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([tenantId, roomTypeId, validFrom, validTo])
+}
+
+// =========================================================================
+// Guests & reservations (Req 5, 7, 17, 21)
+// =========================================================================
+
+/// Гость отеля. PII — Req 21.
+/// При анонимизации заполняется isAnonymized=true и обнуляются phone/email,
+/// сохраняя ссылочную целостность Reservation (Req 21.3, 21.8).
+model Guest {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @db.Uuid
+  tenant         Tenant    @relation(fields: [tenantId], references: [id])
+  lastName       String    @db.VarChar(100)
+  firstName      String    @db.VarChar(100)
+  middleName     String?   @db.VarChar(100)
+  dateOfBirth    DateTime? @db.Date // 1900-01-01..сегодня — Req 7
+  documentType   String?   @db.VarChar(32) // PASSPORT, ID_CARD, ...
+  documentNumber String?   @db.VarChar(32)
+  citizenship    String?   @db.VarChar(80)
+  phone          String?   @db.VarChar(20) // E.164 или NULL после анонимизации
+  email          String?   @db.VarChar(254)
+  isAnonymized   Boolean   @default(false)
+  anonymizedAt   DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  reservations Reservation[]
+
+  @@index([tenantId])
+  @@index([tenantId, lastName, firstName])
+  @@index([tenantId, phone])
+  @@index([tenantId, email])
+}
+
+/// Бронирование. EXCLUDE constraint на overlap по (tenantId, roomId, daterange)
+/// для статусов BOOKED/CHECKED_IN/PROVISIONAL — добавляется задачей 1.3.
+/// Req 5, 6, 17.
+model Reservation {
+  id       String @id @default(uuid()) @db.Uuid
+  tenantId String @db.Uuid
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+  roomId   String @db.Uuid
+  room     Room   @relation(fields: [roomId], references: [id])
+  guestId  String @db.Uuid
+  guest    Guest  @relation(fields: [guestId], references: [id])
+
+  checkInDate   DateTime          @db.Date
+  checkOutDate  DateTime          @db.Date // exclusive (Req 5.3)
+  guestsCount   Int // 1..10
+  status        ReservationStatus
+  bookingSource BookingSource
+
+  totalAmount        Decimal @db.Decimal(15, 2) // KZT
+  needsManualPricing Boolean @default(false) // Req 8.7, 8.8
+  notes              String? @db.VarChar(1000)
+
+  // PROVISIONAL lifecycle (Req 17.13, 17.29, 17.31).
+  // confirmationTokenHash — SHA-256(token), сам токен не хранится.
+  // provisionalUntil — TTL 30 минут с момента создания.
+  provisionalUntil      DateTime?
+  confirmationTokenHash String?   @unique
+  confirmedAt           DateTime?
+
+  // Жизненный цикл статусов (Req 5.10, 6.1, 6.4, 6.9).
+  checkedInAt  DateTime?
+  checkedOutAt DateTime?
+  cancelledAt  DateTime?
+  cancelledBy  String?   @db.Uuid
+  noShowAt     DateTime?
+
+  folio     Folio?
+  changeLog ReservationChangeLog[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId, status])
+  @@index([tenantId, roomId, checkInDate, checkOutDate])
+  @@index([tenantId, status, provisionalUntil]) // provisional-expire worker (Req 17.31)
+  @@index([tenantId, guestId])
+  @@index([tenantId, checkInDate])
+  @@index([tenantId, checkOutDate])
+}
+
+enum ReservationStatus {
+  PROVISIONAL
+  BOOKED
+  CHECKED_IN
+  CHECKED_OUT
+  CANCELLED
+  NO_SHOW
+}
+
+enum BookingSource {
+  FRONT_DESK
+  WALK_IN
+  BOOKING_ENGINE
+}
+
+/// Журнал изменений Reservation (Req 5.12).
+/// userId IS NULL → системное событие (auto-expire, auto-LODGING и т.п.).
+model ReservationChangeLog {
+  id            String                @id @default(uuid()) @db.Uuid
+  tenantId      String                @db.Uuid
+  reservationId String                @db.Uuid
+  reservation   Reservation           @relation(fields: [reservationId], references: [id])
+  userId        String?               @db.Uuid // NULL = SYSTEM
+  changeType    ReservationChangeType
+  payload       Json // before/after, reason, и т.п.
+  createdAt     DateTime              @default(now())
+
+  @@index([tenantId, reservationId, createdAt])
+  @@index([tenantId, createdAt])
+}
+
+enum ReservationChangeType {
+  CREATE
+  UPDATE_DATES
+  UPDATE_ROOM
+  UPDATE_GUEST
+  UPDATE_NOTES
+  CANCEL
+  CHECK_IN
+  CHECK_OUT
+  MARK_NO_SHOW
+  CONFIRM
+  EXPIRE
+  REOPEN_FOLIO
+  ADD_CHARGE
+  REVERSE_CHARGE
+  REVERSE_PAYMENT
+}
+
+// =========================================================================
+// Folio / Charges / Payments (Req 6, 9)
+// =========================================================================
+
+/// Финансовый счёт бронирования. 1:1 с Reservation в v1.
+/// State machine: OPEN → CLOSED → REOPENED → CLOSED_FINAL (Req 6.10–6.15).
+/// Trigger `folio_assert_writable` (запрет writes в CLOSED/CLOSED_FINAL) — задача 1.6.
+model Folio {
+  id            String      @id @default(uuid()) @db.Uuid
+  tenantId      String      @db.Uuid
+  tenant        Tenant      @relation(fields: [tenantId], references: [id])
+  reservationId String      @unique @db.Uuid
+  reservation   Reservation @relation(fields: [reservationId], references: [id])
+  state         FolioState  @default(OPEN)
+
+  closedAt DateTime?
+  closedBy String?   @db.Uuid
+
+  // Реоткрытие в окне 24 часа (Req 6.10–6.13).
+  reopenedAt   DateTime?
+  reopenedBy   String?   @db.Uuid
+  reopenReason String?   @db.VarChar(500)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  charges  Charge[]
+  payments Payment[]
+
+  @@index([tenantId])
+  @@index([tenantId, state])
+}
+
+enum FolioState {
+  OPEN
+  CLOSED
+  REOPENED
+  CLOSED_FINAL
+}
+
+/// Начисление на Folio (LODGING / FOOD_BEVERAGE / OTHER).
+/// Частичное сторно через self-relation reversedById → Charge (Req 9.20).
+/// Запрет физического DELETE — задача 15.6.
+model Charge {
+  id         String         @id @default(uuid()) @db.Uuid
+  tenantId   String         @db.Uuid
+  folioId    String         @db.Uuid
+  folio      Folio          @relation(fields: [folioId], references: [id])
+  category   ChargeCategory
+  title      String         @db.VarChar(100) // 1..100 (Req 9.15)
+  amount     Decimal        @db.Decimal(15, 2) // KZT, может быть отрицательным для сторно
+  occurredAt DateTime // Stay_Date или ad-hoc timestamp (Req 9.2)
+  note       String?        @db.VarChar(500)
+  createdBy  String?        @db.Uuid // NULL = SYSTEM (auto-LODGING)
+
+  // Reversal (частичное сторно — Req 9.20, 9.21, 9.22).
+  reversedById  String? @unique @db.Uuid
+  reversedBy    Charge? @relation("ChargeReversal", fields: [reversedById], references: [id])
+  reverses      Charge? @relation("ChargeReversal")
+  reverseReason String? @db.VarChar(500)
+
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, folioId, occurredAt])
+  @@index([tenantId, occurredAt, category])
+}
+
+enum ChargeCategory {
+  LODGING
+  FOOD_BEVERAGE
+  OTHER
+}
+
+/// Оплата Folio. Частичное сторно через self-relation reversedById → Payment (Req 9.7).
+/// kaspiReference — номер платежа Kaspi для метода KASPI (Req 9.8, 9.9).
+/// Запрет физического DELETE — задача 15.6 (только сторно, Req 9.6).
+model Payment {
+  id             String        @id @default(uuid()) @db.Uuid
+  tenantId       String        @db.Uuid
+  folioId        String        @db.Uuid
+  folio          Folio         @relation(fields: [folioId], references: [id])
+  method         PaymentMethod
+  amount         Decimal       @db.Decimal(15, 2)
+  paidAt         DateTime // фактическое время оплаты (UTC)
+  registeredAt   DateTime      @default(now()) // момент регистрации в системе
+  registeredBy   String        @db.Uuid
+  kaspiReference String?       @db.VarChar(64)
+
+  // Reversal (частичное сторно — Req 9.7, 9.18, 9.19).
+  reversedById  String?  @unique @db.Uuid
+  reversedBy    Payment? @relation("PaymentReversal", fields: [reversedById], references: [id])
+  reverses      Payment? @relation("PaymentReversal")
+  reverseReason String?  @db.VarChar(500)
+
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, folioId])
+  @@index([tenantId, paidAt, method])
+  @@index([tenantId, registeredAt, method])
+  @@index([tenantId, registeredBy, registeredAt]) // Shift_Report (Req 15.10)
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  BANK_TRANSFER
+  KASPI
+}
+
+// =========================================================================
+// Audit log (append-only, Req 13)
+// =========================================================================
+
+/// Журнал аудита. Append-only через trigger `audit_log_immutable` — задача 1.5.
+/// Партицирование по месяцам — задача 1.8.
+///
+/// Поле `userId` хранит UUID пользователя ИЛИ литерал 'SYSTEM' для автоматических
+/// событий (provisional-expire, pii-anonymize, auto-LODGING). Тип `String` (а не Uuid)
+/// выбран сознательно, чтобы избежать вспомогательного булева флага и сохранить
+/// типобезопасность дискриминированного значения. Парсинг 'SYSTEM' vs UUID —
+/// на уровне приложения через helper. NULL допустим для глобальных событий
+/// SUPER_ADMIN до того, как пользователь установлен (например, ранний LOGIN_FAILURE).
+///
+/// `tenantId` IS NULL для глобальных событий (например, TENANT_CREATE на этапе,
+/// когда тенант ещё не создан, или для логина без tenant context).
+model AuditLog {
+  id         BigInt       @id @default(autoincrement())
+  tenantId   String?      @db.Uuid
+  userId     String?      @db.VarChar(36) // UUID-string или 'SYSTEM'
+  eventType  String       @db.VarChar(80) // см. список в tasks.md 13.2
+  entityType String?      @db.VarChar(40)
+  entityId   String?      @db.Uuid
+  ip         String?      @db.Inet
+  outcome    AuditOutcome
+  payload    Json // дополнительные поля события
+  occurredAt DateTime     @default(now()) @db.Timestamptz(6) // UTC ms precision
+
+  @@index([tenantId, occurredAt(sort: Desc)])
+  @@index([tenantId, userId, occurredAt(sort: Desc)])
+  @@index([tenantId, eventType, occurredAt(sort: Desc)])
+  @@index([tenantId, entityType, entityId, occurredAt(sort: Desc)])
+}
+
+enum AuditOutcome {
+  SUCCESS
+  FAILURE
+}
+
+// =========================================================================
+// Email outbox (Req 19)
+// =========================================================================
+
+/// Транзакционный outbox для писем. Запись пишется в той же транзакции,
+/// что и бизнес-операция (Req 19.2, 19.3, 19.6). Worker `email-send`
+/// отправляет письма с retry 1/2/4/8/16 минут (Req 19.4, 19.5).
+model EmailOutbox {
+  id              String      @id @default(uuid()) @db.Uuid
+  tenantId        String      @db.Uuid
+  type            EmailType
+  recipientEmail  String      @db.VarChar(254)
+  language        Locale
+  relatedEntityId String?     @db.Uuid // reservation_id или invitation_id
+  payload         Json // данные шаблона
+  status          EmailStatus @default(PENDING)
+  attempts        Int         @default(0)
+  lastAttemptAt   DateTime?
+  lastError       String?     @db.VarChar(1000)
+  testMode        Boolean     @default(false)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, relatedEntityId])
+}
+
+enum EmailType {
+  BOOKING_CONFIRMATION
+  STAFF_INVITATION
+}
+
+enum EmailStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+// =========================================================================
+// Invitations (Req 19.12–19.20)
+// =========================================================================
+
+/// Приглашение сотрудника. tokenHash = SHA-256(invitation_token), сам токен
+/// не хранится. Уникальность активного приглашения (tenant, email) среди
+/// PENDING — задача 1.4 (partial unique index).
+model Invitation {
+  id         String           @id @default(uuid()) @db.Uuid
+  tenantId   String           @db.Uuid
+  tenant     Tenant           @relation(fields: [tenantId], references: [id])
+  email      String           @db.VarChar(254)
+  role       Role // RECEPTIONIST | HOUSEKEEPER (валидация на уровне приложения)
+  tokenHash  String           @unique // SHA-256(invitation_token)
+  language   Locale
+  expiresAt  DateTime
+  status     InvitationStatus @default(PENDING)
+  createdBy  String           @db.Uuid
+  acceptedAt DateTime?
+  createdAt  DateTime         @default(now())
+
+  @@index([tenantId, email, status])
+  @@index([tenantId, status])
+  @@index([expiresAt])
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+// =========================================================================
+// Backups (Req 20)
+// =========================================================================
+
+/// Метаданные Backup_Snapshot.
+/// PITR + ежедневный logical dump в S3 с SHA-256 и AES-256 (Req 20.1, 20.6, 20.9).
+model BackupSnapshotMeta {
+  id              String       @id @default(uuid()) @db.Uuid
+  createdAt       DateTime     @default(now())
+  finishedAt      DateTime?
+  sizeBytes       BigInt
+  sha256          String       @db.Char(64) // 64 hex chars
+  location        String       @db.VarChar(500) // s3://bucket/path/...
+  encryptedAtRest Boolean      @default(true)
+  status          BackupStatus
+  notes           String?      @db.VarChar(1000)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+}
+
+enum BackupStatus {
+  CREATED
+  VERIFIED
+  FAILED
+}
+
+// =========================================================================
+// Rate limiting (Req 17.23, 17.24, 19.21–19.24)
+// =========================================================================
+
+/// Скользящие окна rate-limit. Например:
+///   scope='BOOKING_ENGINE_IP', key='ip:1.2.3.4', windowStart=truncated minute.
+model RateLimitBucket {
+  id          BigInt   @id @default(autoincrement())
+  scope       String   @db.VarChar(40)
+  key         String   @db.VarChar(200)
+  windowStart DateTime
+  count       Int      @default(1)
+
+  @@unique([scope, key, windowStart])
+  @@index([scope, key, windowStart(sort: Desc)])
+}
+
+// =========================================================================
+// Login attempts (Req 2.13)
+// =========================================================================
+
+/// Журнал попыток входа. 5 неудач за 15 минут → блокировка email на 15 минут.
+model LoginAttempt {
+  id          BigInt   @id @default(autoincrement())
+  email       String   @db.VarChar(254)
+  attemptedAt DateTime @default(now())
+  success     Boolean
+  ip          String?  @db.Inet
+
+  @@index([email, attemptedAt(sort: Desc)])
+}
+
+// =========================================================================
+// Idempotency (для критичных POST: Booking_Engine submit, оплата, walk-in)
+// =========================================================================
+
+/// Ключ идемпотентности. Связка (tenantId, scope, key) или просто key.
+/// Очистка просроченных записей — task 14.6 (idempotency-cleanup worker).
+model IdempotencyKey {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String?  @db.Uuid
+  scope        String   @db.VarChar(120)
+  key          String // UUID v4 от клиента
+  requestHash  String   @db.Char(64) // SHA-256(stable JSON)
+  responseJson Json
+  statusCode   Int      @default(200)
+  createdAt    DateTime @default(now())
+  expiresAt    DateTime // createdAt + 24h
+
+  @@unique([key])
+  @@unique([tenantId, scope, key])
+  @@index([expiresAt])
+}

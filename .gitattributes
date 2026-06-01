@@ -1,0 +1,24 @@
+# Hotel PMS — нормализация окончаний строк для кросс-платформенной команды.
+#
+# Все текстовые файлы хранятся в репозитории с LF. Это убирает рассинхрон
+# CRLF↔LF между Windows и macOS/Linux и согласуется с prettier
+# (endOfLine: "lf"). При checkout на Windows git НЕ конвертирует обратно
+# в CRLF (eol=lf), чтобы prettier --check проходил у всех одинаково.
+
+* text=auto eol=lf
+
+# Явно бинарные типы — не трогать.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.zst binary
+*.pdf binary
+
+# Лок-файлы и сгенерированное — LF, но не diff'ить шумно.
+pnpm-lock.yaml -diff linguist-generated

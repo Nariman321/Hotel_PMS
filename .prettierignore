@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Lockfiles (managed by their tools)
+pnpm-lock.yaml
+package-lock.json
+yarn.lock
+
+# Build outputs
+.next/
+out/
+dist/
+build/
+*.tsbuildinfo
+
+# Caches
+.turbo/
+.cache/
+coverage/
+.nyc_output/
+
+# Generated artifacts
+**/generated/**
+packages/db/prisma/migrations/
+packages/db/src/generated/
+
+# Spec documents (managed by Kiro spec workflow, not Prettier)
+.kiro/
+
+# Misc
+.vercel/
+.next/cache/

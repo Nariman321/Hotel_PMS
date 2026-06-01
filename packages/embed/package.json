@@ -1,0 +1,20 @@
+{
+  "name": "@hotel-pms/embed",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Embeddable booking widget loader for Hotel PMS Booking_Engine.",
+  "main": "dist/widget.js",
+  "scripts": {
+    "build": "node esbuild.config.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "echo \"(@hotel-pms/embed lint: stub)\" && exit 0",
+    "test": "vitest run --passWithNoTests"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.4.5",
+    "vitest": "^2.1.4"
+  }
+}

@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Environment files (the example IS committed)
+.env
+.env.*
+!.env.example
+
+# Prisma local-only artefacts
+prisma/migrations/dev.db*
+prisma/.tmp/
+
+# Generated Prisma client (lives inside node_modules/@prisma/client by default,
+# but be defensive in case `output` is ever changed):
+src/generated/
